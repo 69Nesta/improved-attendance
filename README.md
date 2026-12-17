@@ -25,10 +25,26 @@ Les données viennent uniquement de ce que la page affiche déjà. Rien n'est en
 2. **Charger un module complémentaire temporaire…** → choisis `extension/manifest.json`
 
 Dans Firefox, une extension temporaire disparaît au redémarrage. Pour la garder, il faut la faire signer par Mozilla
-(gratuit, possible en « non listée ») : `npx web-ext sign --channel=unlisted` dans `extension/`,
-avec une clé API AMO.
+(gratuit, possible en « non listée ») : `make sign`, voir plus bas.
 
 Après une modification du code : bouton ↻ sur la page des extensions, puis recharge l'onglet du site.
+
+## Commandes (`make`)
+
+| Commande | Ce qu'elle fait |
+|---|---|
+| `make run-firefox` / `make run-chrome` | ouvre un navigateur neuf avec l'extension chargée (rechargement auto) |
+| `make lint` | vérifie l'extension avec les mêmes règles qu'addons.mozilla.org |
+| `make build` | crée `dist/improved-attendance-<version>.zip` |
+| `make bump V=0.2.0` | change la version dans le manifest |
+| `make tag` | crée et pousse le tag git `v<version>` |
+| `make sign` | Firefox : signe un `.xpi` installable en permanence (non listé sur AMO) |
+| `make publish-firefox` | Firefox : soumet sur addons.mozilla.org (passe en revue) |
+| `make upload-chrome` / `make publish-chrome` | Chrome Web Store : envoi en brouillon / envoi + soumission |
+| `make publish` | les deux stores |
+
+Les clés pour signer et publier vont dans un fichier `.env` (ignoré par git) : copie `.env.example` et remplis-le.
+Pour une première publication sur AMO, un fichier `amo-metadata.json` (résumé, catégories…) est utilisé s'il existe.
 
 ## Structure
 
@@ -41,6 +57,7 @@ extension/
 scripts/
   build.sh        → dist/improved-attendance-<version>.zip
   make-icons.py   régénère les icônes (sans dépendance)
+Makefile          build, lint, signature, publication
 ```
 
 ## Comment ça marche
