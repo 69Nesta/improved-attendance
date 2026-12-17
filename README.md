@@ -3,6 +3,8 @@
 Unofficial Firefox / Chromium (Chrome, Brave, Edge, Arc…) extension for [attendance.42lyon.fr](https://attendance.42lyon.fr).
 Not affiliated with or endorsed by 42 Lyon.
 
+![The panel under the progress bar on the /me page](docs/screenshot.png)
+
 On the **/me** page, a panel shows up under your progress bar:
 
 - **Done / Goal / Left** for the month shown
