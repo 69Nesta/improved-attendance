@@ -1,0 +1,80 @@
+name: Release
+
+# Push a tag vX.Y.Z (or run `make release V=X.Y.Z`) to build, sign the Firefox
+# add-on with addons.mozilla.org (unlisted: signed, not published on the store)
+# and publish a GitHub release with:
+#   - improved-attendance-X.Y.Z.xpi   Firefox, signed, auto-updates
+#   - improved-attendance-X.Y.Z.zip   Chrome / Brave / Edge (load unpacked)
+#   - updates.json                    read by Firefox through update_url
+#
+# Repository secrets needed: AMO_API_KEY, AMO_API_SECRET
+# (https://addons.mozilla.org/developers/addon/api/key/)
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check tag matches manifest version
+        id: version
+        run: |
+          VERSION="$(node -p "require('./extension/manifest.json').version")"
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match manifest version $VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Lint
+        run: make lint
+
+      - name: Build zip
+        run: make build
+
+      - name: Sign Firefox add-on
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_API_SECRET }}
+        run: ./scripts/sign.sh
+
+      - name: Write updates.json
+        run: python3 scripts/updates-json.py "dist/improved-attendance-${{ steps.version.outputs.version }}.xpi" > dist/updates.json
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          ## Installation
+
+          **Firefox**: click \`improved-attendance-${VERSION}.xpi\` below and accept the installation. Later updates install themselves.
+
+          **Chrome / Brave / Edge / Arc**: download \`improved-attendance-${VERSION}.zip\`, unzip it, open \`chrome://extensions\`, turn on *Developer mode*, then *Load unpacked* and pick the unzipped folder.
+
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            --title "v${VERSION}" \
+            --notes-file notes.md \
+            --generate-notes \
+            --verify-tag \
+            "dist/improved-attendance-${VERSION}.xpi" \
+            "dist/improved-attendance-${VERSION}.zip" \
+            dist/updates.json

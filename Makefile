@@ -1,25 +1,24 @@
-# Improved Attendance – build, test, sign and publish
+# Improved Attendance – build, test, sign and release
 #
 #   make help            list the targets
 #
-# Secrets for signing and publishing go in a .env file (never committed),
-# see .env.example.
+# Releases go through GitHub: `make release V=x.y.z` bumps the version, commits,
+# tags and pushes; the GitHub Action (.github/workflows/release.yml) then builds,
+# signs the Firefox .xpi and publishes the GitHub release.
+#
+# Local signing needs WEB_EXT_API_KEY / WEB_EXT_API_SECRET in .env (see .env.example).
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 -include .env
-export WEB_EXT_API_KEY WEB_EXT_API_SECRET EXTENSION_ID PUBLISHER_ID CLIENT_ID CLIENT_SECRET REFRESH_TOKEN
+export WEB_EXT_API_KEY WEB_EXT_API_SECRET
 
 SRC        := extension
 DIST       := dist
 VERSION    := $(shell sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' $(SRC)/manifest.json | head -n1)
-PACKAGE    := $(DIST)/improved-attendance-$(VERSION).zip
 START_URL  := https://attendance.42lyon.fr/me
-
 WEB_EXT    := npx --yes web-ext@10
-CWS        := npx --yes chrome-webstore-upload-cli@4
-WEB_EXT_OPTS := --source-dir $(SRC) --artifacts-dir $(DIST)
 
 # ---------------------------------------------------------------- dev
 
@@ -28,7 +27,7 @@ help: ## Show this help
 	@echo "Improved Attendance v$(VERSION)"
 	@echo
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | \
-		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+		awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 .PHONY: icons
 icons: ## Regenerate the PNG icons
@@ -41,8 +40,8 @@ check: ## Syntax-check the JS and the manifest
 	@echo "ok"
 
 .PHONY: lint
-lint: check ## Lint with Mozilla's web-ext (same checks as addons.mozilla.org)
-	$(WEB_EXT) lint --source-dir $(SRC)
+lint: check ## Lint with Mozilla's web-ext
+	$(WEB_EXT) lint --source-dir $(SRC) --self-hosted
 
 .PHONY: run-firefox
 run-firefox: ## Open a fresh Firefox with the extension loaded (reloads on save)
@@ -55,12 +54,20 @@ run-chrome: ## Open a fresh Chromium/Chrome with the extension loaded (reloads o
 # ---------------------------------------------------------------- build
 
 .PHONY: build
-build: check ## Package dist/improved-attendance-<version>.zip (Firefox + Chromium)
+build: check ## Package dist/improved-attendance-<version>.zip (Chromium, and Firefox unsigned)
 	./scripts/build.sh
+
+.PHONY: sign
+sign: lint ## Sign dist/improved-attendance-<version>.xpi for Firefox (not published on AMO)
+	./scripts/sign.sh
+	python3 scripts/updates-json.py $(DIST)/improved-attendance-$(VERSION).xpi > $(DIST)/updates.json
+	@echo "wrote $(DIST)/updates.json"
 
 .PHONY: clean
 clean: ## Delete dist/
 	rm -rf $(DIST)
+
+# ---------------------------------------------------------------- release
 
 .PHONY: bump
 bump: ## Set the version: make bump V=0.2.0
@@ -69,42 +76,14 @@ bump: ## Set the version: make bump V=0.2.0
 	sed -i.bak -E 's/("version": *")[^"]*"/\1$(V)"/' $(SRC)/manifest.json && rm -f $(SRC)/manifest.json.bak
 	@echo "version: $(VERSION) -> $(V)"
 
-.PHONY: tag
-tag: ## Create the git tag v<version> and push it
+.PHONY: release
+release: ## Bump to V, commit, tag and push: the GitHub Action does the rest (make release V=0.2.0)
+	@test -n "$(V)" || { echo "usage: make release V=x.y.z"; exit 1; }
 	@git diff --quiet && git diff --cached --quiet || { echo "working tree not clean, commit first"; exit 1; }
-	git tag -a v$(VERSION) -m "v$(VERSION)"
-	git push origin v$(VERSION)
-
-# ---------------------------------------------------------------- firefox
-
-.PHONY: sign
-sign: lint ## Firefox: sign a self-hosted .xpi (unlisted on AMO), needs WEB_EXT_API_KEY/SECRET
-	@test -n "$$WEB_EXT_API_KEY" -a -n "$$WEB_EXT_API_SECRET" || { echo "set WEB_EXT_API_KEY and WEB_EXT_API_SECRET in .env (https://addons.mozilla.org/developers/addon/api/key/)"; exit 1; }
-	$(WEB_EXT) sign $(WEB_EXT_OPTS) --channel=unlisted
-
-.PHONY: publish-firefox
-publish-firefox: lint ## Firefox: submit to addons.mozilla.org (listed, goes to review)
-	@test -n "$$WEB_EXT_API_KEY" -a -n "$$WEB_EXT_API_SECRET" || { echo "set WEB_EXT_API_KEY and WEB_EXT_API_SECRET in .env"; exit 1; }
-	$(WEB_EXT) sign $(WEB_EXT_OPTS) --channel=listed $(if $(wildcard amo-metadata.json),--amo-metadata amo-metadata.json)
-
-# ---------------------------------------------------------------- chrome
-
-CWS_VARS := EXTENSION_ID PUBLISHER_ID CLIENT_ID CLIENT_SECRET REFRESH_TOKEN
-
-.PHONY: _cws-env
-_cws-env:
-	@missing=""; for v in $(CWS_VARS); do [ -n "$${!v}" ] || missing="$$missing $$v"; done; \
-	[ -z "$$missing" ] || { echo "missing in .env:$$missing (https://github.com/fregante/chrome-webstore-upload-keys)"; exit 1; }
-
-.PHONY: upload-chrome
-upload-chrome: build _cws-env ## Chrome Web Store: upload the zip as a draft
-	$(CWS) upload --source $(PACKAGE)
-
-.PHONY: publish-chrome
-publish-chrome: build _cws-env ## Chrome Web Store: upload and submit for review
-	$(CWS) --source $(PACKAGE)
-
-# ---------------------------------------------------------------- all
-
-.PHONY: publish
-publish: publish-firefox publish-chrome ## Publish on both stores
+	@! git rev-parse -q --verify "refs/tags/v$(V)" >/dev/null || { echo "tag v$(V) already exists"; exit 1; }
+	$(MAKE) --no-print-directory lint
+	$(MAKE) --no-print-directory bump V=$(V)
+	git commit -am "Release v$(V)"
+	git tag -a "v$(V)" -m "v$(V)"
+	git push origin HEAD "v$(V)"
+	@echo "pushed v$(V): https://github.com/69Nesta/improved-attendance/actions"

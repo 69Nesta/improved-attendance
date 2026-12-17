@@ -16,7 +16,6 @@
   const api = globalThis.browser ?? globalThis.chrome;
 
   const PANEL_ID = "ia-panel";
-  const DAY_SHORT = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"];
   const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
   const HEAVY_DAY_MIN = 10 * 60; // above this, the per-day target is shown as a warning
 
@@ -26,6 +25,88 @@
   let overrides = {}; // { "YYYY-MM-DD": true | false } days switched by hand
   let settingsOpen = false;
   let lastSignature = "";
+
+  /* ---------- translations (follows the site's language: fr or en) ---------- */
+
+  const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
+
+  const I18N = {
+    fr: {
+      days: ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"],
+      today: "Auj.",
+      title: "Objectif",
+      settings: "Réglages",
+      close: "Fermer",
+      done: "Fait",
+      goal: "Objectif",
+      left: "Reste",
+      perDay: "Par jour",
+      reached: "Atteint",
+      percentDone: (p) => `${p} % fait`,
+      monthOver: "mois terminé",
+      plannedDays: (n) => `${plural(n, "jour")} de présence ${n > 1 ? "prévus" : "prévu"}`,
+      noPlannedDays: "aucun jour prévu : coche des jours ci-dessous",
+      pace: (v) => `rythme actuel ${v}/jour`,
+      projection: (v) => `projection fin de mois ${v}`,
+      holiday: "férié",
+      off: "off",
+      dayTitle: (holiday, on) =>
+        `${holiday ? `${holiday} (férié) — ` : ""}${on ? "Je viens" : "Je ne viens pas"} — clic pour changer`,
+      remainingDays: "Jours restants · clique sur un jour pour dire si tu viens",
+      reset: "Réinitialiser",
+      usualDays: "Jours où je viens d'habitude",
+      includeToday: "Compter aujourd'hui dans les jours restants",
+      holidays: {
+        newYear: "Jour de l'an", easterMonday: "Lundi de Pâques", labour: "Fête du Travail",
+        victory: "Victoire 1945", ascension: "Ascension", whitMonday: "Lundi de Pentecôte",
+        bastille: "Fête nationale", assumption: "Assomption", allSaints: "Toussaint",
+        armistice: "Armistice", christmas: "Noël",
+      },
+    },
+    en: {
+      days: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      today: "Today",
+      title: "Goal",
+      settings: "Settings",
+      close: "Close",
+      done: "Done",
+      goal: "Goal",
+      left: "Left",
+      perDay: "Per day",
+      reached: "Reached",
+      percentDone: (p) => `${p}% done`,
+      monthOver: "month over",
+      plannedDays: (n) => `${plural(n, "presence day")} planned`,
+      noPlannedDays: "no day planned: tick some days below",
+      pace: (v) => `current pace ${v}/day`,
+      projection: (v) => `end-of-month projection ${v}`,
+      holiday: "holiday",
+      off: "off",
+      dayTitle: (holiday, on) =>
+        `${holiday ? `${holiday} (public holiday) — ` : ""}${on ? "I'm coming" : "Not coming"} — click to change`,
+      remainingDays: "Remaining days · click a day to say whether you're coming",
+      reset: "Reset",
+      usualDays: "Days I usually come",
+      includeToday: "Count today as a remaining day",
+      holidays: {
+        newYear: "New Year's Day", easterMonday: "Easter Monday", labour: "Labour Day",
+        victory: "Victory in Europe Day", ascension: "Ascension Day", whitMonday: "Whit Monday",
+        bastille: "Bastille Day", assumption: "Assumption Day", allSaints: "All Saints' Day",
+        armistice: "Armistice Day", christmas: "Christmas Day",
+      },
+    },
+  };
+
+  let lang = "fr";
+  let t = I18N.fr;
+
+  /** The site serves English at /… and French at /fr/…, and sets <html lang>. */
+  function detectLang() {
+    const path = location.pathname;
+    if (/^\/fr(\/|$)/.test(path)) return "fr";
+    if (/^\/en(\/|$)/.test(path)) return "en";
+    return (document.documentElement.lang || "").toLowerCase().startsWith("fr") ? "fr" : "en";
+  }
 
   /* ---------- helpers ---------- */
 
@@ -45,7 +126,7 @@
     return `${Math.floor(m / 60)}h${pad(m % 60)}`;
   }
 
-  /** French public holidays of a year, as a Map "YYYY-MM-DD" -> name. */
+  /** French public holidays of a year, as a Map "YYYY-MM-DD" -> key in t.holidays. */
   const holidayCache = new Map();
   function frenchHolidays(year) {
     if (holidayCache.has(year)) return holidayCache.get(year);
@@ -60,17 +141,17 @@
     const easter = new Date(year, month, day);
     const plus = (n) => new Date(year, easter.getMonth(), easter.getDate() + n);
     const list = [
-      [new Date(year, 0, 1), "Jour de l'an"],
-      [plus(1), "Lundi de Pâques"],
-      [new Date(year, 4, 1), "Fête du Travail"],
-      [new Date(year, 4, 8), "Victoire 1945"],
-      [plus(39), "Ascension"],
-      [plus(50), "Lundi de Pentecôte"],
-      [new Date(year, 6, 14), "Fête nationale"],
-      [new Date(year, 7, 15), "Assomption"],
-      [new Date(year, 10, 1), "Toussaint"],
-      [new Date(year, 10, 11), "Armistice"],
-      [new Date(year, 11, 25), "Noël"],
+      [new Date(year, 0, 1), "newYear"],
+      [plus(1), "easterMonday"],
+      [new Date(year, 4, 1), "labour"],
+      [new Date(year, 4, 8), "victory"],
+      [plus(39), "ascension"],
+      [plus(50), "whitMonday"],
+      [new Date(year, 6, 14), "bastille"],
+      [new Date(year, 7, 15), "assumption"],
+      [new Date(year, 10, 1), "allSaints"],
+      [new Date(year, 10, 11), "armistice"],
+      [new Date(year, 11, 25), "christmas"],
     ];
     const map = new Map(list.map(([date, name]) => [dateKey(date), name]));
     holidayCache.set(year, map);
@@ -83,7 +164,7 @@
   }
 
   const monthLabel = (d) =>
-    new Intl.DateTimeFormat("fr", { month: "long", year: "numeric" }).format(d);
+    new Intl.DateTimeFormat(lang, { month: "long", year: "numeric" }).format(d);
 
   /* ---------- reading the page ---------- */
 
@@ -155,7 +236,8 @@
       const isToday = d.getTime() === today.getTime();
       const isPast = d < today || (isToday && !settings.includeToday);
       const on = key in overrides ? overrides[key] : isDefaultOn(d);
-      const holiday = frenchHolidays(year).get(key) ?? null;
+      const holidayKey = frenchHolidays(year).get(key);
+      const holiday = holidayKey ? t.holidays[holidayKey] : null;
       days.push({ d, key, isToday, isPast, on, holiday, overridden: key in overrides });
     }
 
@@ -214,7 +296,7 @@
     let perDayValue = "—";
     let perDayClass = "ia-accent";
     if (r.remaining === 0) {
-      perDayValue = "Atteint";
+      perDayValue = t.reached;
       perDayClass = "ia-good";
     } else if (r.perDay != null) {
       perDayValue = fmt(r.perDay);
@@ -224,7 +306,7 @@
     const panel = el("section", { id: PANEL_ID, "aria-label": "Improved Attendance" },
       el("header", { class: "ia-head" },
         el("div", { class: "ia-title" },
-          el("strong", {}, "Objectif"),
+          el("strong", {}, t.title),
           el("span", { class: "ia-muted" }, ` · ${monthLabel(month)}`),
         ),
         el("button", {
@@ -232,13 +314,13 @@
           class: "ia-btn",
           dataset: { action: "toggle-settings" },
           "aria-expanded": String(settingsOpen),
-        }, settingsOpen ? "Fermer" : "Réglages"),
+        }, settingsOpen ? t.close : t.settings),
       ),
       el("div", { class: "ia-stats" },
-        stat("Fait", fmt(done)),
-        stat("Objectif", fmt(todo)),
-        stat("Reste", fmt(r.remaining)),
-        stat("Par jour", perDayValue, perDayClass),
+        stat(t.done, fmt(done)),
+        stat(t.goal, fmt(todo)),
+        stat(t.left, fmt(r.remaining)),
+        stat(t.perDay, perDayValue, perDayClass),
       ),
       el("p", { class: "ia-summary" }, summaryText(r, percent)),
       settingsOpen ? buildSettings() : null,
@@ -248,19 +330,19 @@
   }
 
   function summaryText(r, percent) {
-    const parts = [`${percent.toFixed(1)} % fait`];
+    const parts = [t.percentDone(new Intl.NumberFormat(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(percent))];
     if (r.state === "past") {
-      parts.push("mois terminé");
+      parts.push(t.monthOver);
     } else if (r.remaining > 0) {
       if (r.planned.length) {
-        parts.push(`${r.planned.length} jour${r.planned.length > 1 ? "s" : ""} de présence prévu${r.planned.length > 1 ? "s" : ""}`);
+        parts.push(t.plannedDays(r.planned.length));
       } else {
-        parts.push("aucun jour prévu : coche des jours ci-dessous");
+        parts.push(t.noPlannedDays);
       }
     }
     if (r.pace != null) {
-      parts.push(`rythme actuel ${fmt(r.pace)}/jour`);
-      if (r.state !== "past" && r.remaining > 0) parts.push(`projection fin de mois ${fmt(r.projection)}`);
+      parts.push(t.pace(fmt(r.pace)));
+      if (r.state !== "past" && r.remaining > 0) parts.push(t.projection(fmt(r.projection)));
     }
     return parts.join(" · ");
   }
@@ -268,17 +350,17 @@
   function buildDays(r) {
     const list = el("div", { class: "ia-days", role: "list" });
     for (const day of r.upcoming) {
-      const target = day.on && r.perDay != null && r.remaining > 0 ? fmt(r.perDay) : day.on ? "✓" : day.holiday ? "férié" : "off";
+      const target = day.on && r.perDay != null && r.remaining > 0 ? fmt(r.perDay) : day.on ? "✓" : day.holiday ? t.holiday : t.off;
       list.append(
         el("button", {
           type: "button",
           role: "listitem",
           class: ["ia-day", day.on ? "is-on" : "is-off", day.isToday ? "is-today" : "", day.holiday ? "is-holiday" : "", day.overridden ? "is-manual" : ""].join(" "),
           dataset: { action: "toggle-day", key: day.key, on: String(day.on) },
-          title: `${day.holiday ? `${day.holiday} (férié) — ` : ""}${day.on ? "Je viens" : "Je ne viens pas"} — clic pour changer`,
+          title: t.dayTitle(day.holiday, day.on),
           "aria-pressed": String(day.on),
         },
-          el("span", { class: "ia-day-name" }, day.isToday ? "Auj." : DAY_SHORT[day.d.getDay()]),
+          el("span", { class: "ia-day-name" }, day.isToday ? t.today : t.days[day.d.getDay()]),
           el("span", { class: "ia-day-num" }, day.d.getDate()),
           el("span", { class: "ia-day-target" }, target),
         ),
@@ -286,9 +368,9 @@
     }
     return el("div", { class: "ia-days-wrap" },
       el("div", { class: "ia-days-head" },
-        el("span", { class: "ia-muted" }, "Jours restants · clique sur un jour pour dire si tu viens"),
+        el("span", { class: "ia-muted" }, t.remainingDays),
         Object.keys(overrides).length
-          ? el("button", { type: "button", class: "ia-link", dataset: { action: "reset-days" } }, "Réinitialiser")
+          ? el("button", { type: "button", class: "ia-link", dataset: { action: "reset-days" } }, t.reset)
           : null,
       ),
       list,
@@ -304,18 +386,18 @@
             dataset: { action: "weekday", day: String(wd) },
             checked: settings.weekdays.includes(wd),
           }),
-          DAY_SHORT[wd],
+          t.days[wd],
         ),
       ),
     );
     return el("div", { class: "ia-settings" },
       el("div", { class: "ia-settings-row" },
-        el("span", { class: "ia-muted" }, "Jours où je viens d'habitude"),
+        el("span", { class: "ia-muted" }, t.usualDays),
         weekdays,
       ),
       el("label", { class: "ia-check" },
         el("input", { type: "checkbox", dataset: { action: "include-today" }, checked: settings.includeToday }),
-        "Compter aujourd'hui dans les jours restants",
+        t.includeToday,
       ),
     );
   }
@@ -388,9 +470,11 @@
       return;
     }
 
+    lang = detectLang();
+    t = I18N[lang];
     const month = detectMonth();
     const signature = JSON.stringify([
-      progress.done, progress.todo, dateKey(month), dateKey(new Date()),
+      lang, progress.done, progress.todo, dateKey(month), dateKey(new Date()),
       settings, overrides, settingsOpen,
     ]);
     const inPlace = existing && progress.root.nextElementSibling === existing;

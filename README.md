@@ -1,73 +1,113 @@
 # Improved Attendance – 42 Lyon
 
-Extension Firefox / Chromium (Chrome, Brave, Edge, Arc…) pour [attendance.42lyon.fr](https://attendance.42lyon.fr).
+Unofficial Firefox / Chromium (Chrome, Brave, Edge, Arc…) extension for [attendance.42lyon.fr](https://attendance.42lyon.fr).
+Not affiliated with or endorsed by 42 Lyon.
 
-Sur la page **/me**, un panneau apparaît sous ta barre de progression :
+On the **/me** page, a panel shows up under your progress bar:
 
-- **Fait / Objectif / Reste** du mois affiché
-- **Par jour** : combien d'heures tu dois faire chaque jour de présence prévu pour atteindre l'objectif
-- **Rythme actuel** (moyenne par jour de présence déjà passé) et **projection** de fin de mois
-- **Jours restants** : clique sur un jour pour dire si tu viens ou pas, l'objectif par jour se recalcule tout de suite.
-  Les week-ends et les jours fériés français sont « off » par défaut. Un point • marque un jour que tu as changé à la main.
-- **Réglages** : tes jours de présence habituels, et si aujourd'hui compte dans les jours restants
+- **Done / Goal / Left** for the month shown
+- **Per day**: how many hours you need on each planned presence day to reach the goal
+- **Current pace** (average per presence day so far) and an **end-of-month projection**
+- **Remaining days**: click a day to say whether you're coming, and the per-day target updates right away.
+  Weekends and French public holidays are off by default. A dot • marks a day you changed by hand.
+- **Settings**: your usual presence days, and whether today counts as a remaining day
 
-Les données viennent uniquement de ce que la page affiche déjà. Rien n'est envoyé ailleurs, et les réglages restent dans le navigateur (`storage.local`).
+The panel follows the site's language (French or English).
 
-## Installer (mode développeur)
+### Privacy
 
-### Chrome / Brave / Edge / Arc
-1. Ouvre `chrome://extensions` (ou `brave://extensions`, `edge://extensions`)
-2. Active le **Mode développeur**
-3. **Charger l'extension non empaquetée** → choisis le dossier `extension/`
+The extension only reads numbers the page already shows. It makes no network requests, collects no data,
+and keeps its settings in the browser (`storage.local`). It runs on `https://attendance.42lyon.fr/*` only.
+
+## Install
+
+Download the latest version from the [**Releases**](https://github.com/69Nesta/improved-attendance/releases/latest) page.
 
 ### Firefox
-1. Ouvre `about:debugging#/runtime/this-firefox`
-2. **Charger un module complémentaire temporaire…** → choisis `extension/manifest.json`
 
-Dans Firefox, une extension temporaire disparaît au redémarrage. Pour la garder, il faut la faire signer par Mozilla
-(gratuit, possible en « non listée ») : `make sign`, voir plus bas.
+Click `improved-attendance-<version>.xpi` and accept the installation.
+The file is signed by Mozilla and updates itself (Firefox reads `updates.json` from the latest release).
 
-Après une modification du code : bouton ↻ sur la page des extensions, puis recharge l'onglet du site.
+### Chrome / Brave / Edge / Arc
 
-## Commandes (`make`)
+Chrome does not install extensions from outside the Chrome Web Store in one click, so it goes through developer mode:
 
-| Commande | Ce qu'elle fait |
+1. Download `improved-attendance-<version>.zip` and unzip it
+2. Open `chrome://extensions` (or `brave://extensions`, `edge://extensions`)
+3. Turn on **Developer mode**
+4. **Load unpacked** → pick the unzipped folder
+
+There are no automatic updates on Chrome: repeat these steps with the new version
+(or replace the folder's contents, then click ↻).
+
+## Develop
+
+- Chrome: load the `extension/` folder as above, or run `make run-chrome`
+- Firefox: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → `extension/manifest.json`, or run `make run-firefox`
+
+After changing the code, click ↻ on the extensions page, then reload the site's tab.
+
+| Command | What it does |
 |---|---|
-| `make run-firefox` / `make run-chrome` | ouvre un navigateur neuf avec l'extension chargée (rechargement auto) |
-| `make lint` | vérifie l'extension avec les mêmes règles qu'addons.mozilla.org |
-| `make build` | crée `dist/improved-attendance-<version>.zip` |
-| `make bump V=0.2.0` | change la version dans le manifest |
-| `make tag` | crée et pousse le tag git `v<version>` |
-| `make sign` | Firefox : signe un `.xpi` installable en permanence (non listé sur AMO) |
-| `make publish-firefox` | Firefox : soumet sur addons.mozilla.org (passe en revue) |
-| `make upload-chrome` / `make publish-chrome` | Chrome Web Store : envoi en brouillon / envoi + soumission |
-| `make publish` | les deux stores |
+| `make run-firefox` / `make run-chrome` | opens a fresh browser with the extension loaded (reloads on save) |
+| `make lint` | checks the extension with Mozilla's linter |
+| `make build` | creates `dist/improved-attendance-<version>.zip` |
+| `make sign` | signs `dist/improved-attendance-<version>.xpi` locally (keys in `.env`, see `.env.example`) |
+| `make release V=0.2.0` | bumps the version, commits, tags `v0.2.0` and pushes: the GitHub Action makes the release |
 
-Les clés pour signer et publier vont dans un fichier `.env` (ignoré par git) : copie `.env.example` et remplis-le.
-Pour une première publication sur AMO, un fichier `amo-metadata.json` (résumé, catégories…) est utilisé s'il existe.
+## Release
 
-## Structure
+```sh
+make release V=0.2.0
+```
+
+The [`release.yml`](.github/workflows/release.yml) GitHub Action runs on the tag. It:
+
+1. checks that the tag matches the manifest version, then lints
+2. builds the `.zip`
+3. has addons.mozilla.org sign the `.xpi` on the **unlisted** channel: signed, but nothing is published on the store
+4. writes `updates.json` for Firefox auto-updates
+5. creates the GitHub release with the three files
+
+**One-time setup**: add your AMO API keys ([addons.mozilla.org/developers/addon/api/key](https://addons.mozilla.org/developers/addon/api/key/))
+to the repository secrets, as `AMO_API_KEY` (JWT issuer) and `AMO_API_SECRET` (JWT secret):
+
+```sh
+gh secret set AMO_API_KEY
+gh secret set AMO_API_SECRET
+```
+
+Each version can only be signed once: to fix a release, publish a new version.
+
+## Layout
 
 ```
 extension/
-  manifest.json   Manifest V3 commun Firefox + Chromium
-  content.js      lit les heures sur /me et dessine le panneau
-  content.css     styles (réutilise les variables CSS du site, thème sombre compris)
+  manifest.json     Manifest V3, shared by Firefox and Chromium
+  content.js        reads the hours on /me and draws the panel (fr/en)
+  content.css       styles (reuses the site's CSS variables, dark theme included)
+  _locales/         extension name and description (en, fr)
   icons/
 scripts/
-  build.sh        → dist/improved-attendance-<version>.zip
-  make-icons.py   régénère les icônes (sans dépendance)
-Makefile          build, lint, signature, publication
+  build.sh          → dist/improved-attendance-<version>.zip
+  sign.sh           → dist/improved-attendance-<version>.xpi (signed, unlisted)
+  updates-json.py   → updates.json for Firefox updates
+  make-icons.py     regenerates the icons (no dependencies)
+.github/workflows/
+  ci.yml            lint + build on every push
+  release.yml       GitHub release on every v* tag
+Makefile
 ```
 
-## Comment ça marche
+## How it works
 
-Le site est une app SvelteKit : la page change sans se recharger. `content.js` surveille le DOM (MutationObserver),
-lit le bloc `[aria-label="user progress"]` et la pastille `fait / à faire` juste au-dessus, repère le mois affiché
-(texte du type « décembre 2026 ») et redessine le panneau quand quelque chose change.
+The site is a SvelteKit app: pages change without reloading. `content.js` watches the DOM (MutationObserver),
+reads the `[aria-label="user progress"]` block and the `done / to do` pill just above it, finds the month shown
+(text such as "décembre 2026" or "December 2026") and redraws the panel when something changes.
+The language comes from the URL (`/fr/…`) or from `<html lang>`.
 
-Si le site change sa structure HTML, c'est `readProgress()` et `detectMonth()` dans `content.js` qu'il faudra adapter.
+If the site changes its HTML, `readProgress()`, `detectMonth()` and `detectLang()` in `content.js` are the places to update.
 
-## Licence
+## License
 
-MIT, voir [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
