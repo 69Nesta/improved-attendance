@@ -41,6 +41,8 @@
       goal: "Objectif",
       left: "Reste",
       perDay: "Par jour",
+      leftToday: "Reste aujourd'hui",
+      todayProgress: (done, quota) => `${done} faites sur ${quota}`,
       reached: "Atteint",
       percentDone: (p) => `${p} % fait`,
       monthOver: "mois terminé",
@@ -73,6 +75,8 @@
       goal: "Goal",
       left: "Left",
       perDay: "Per day",
+      leftToday: "Left today",
+      todayProgress: (done, quota) => `${done} done of ${quota}`,
       reached: "Reached",
       percentDone: (p) => `${p}% done`,
       monthOver: "month over",
@@ -192,6 +196,38 @@
   }
 
   /**
+   * Today's row in the site's timeline. Its header looks like:
+   *   <span class="text-sm font-semibold">17</span> <span …>jeudi</span> … <div class="… ml-auto …">
+   *     [<span …bg-yellow…>+ 01:20</span>]  <span …>06:20</span>
+   *   </div>
+   * The last HH:MM is the day's total (saved + session in progress); "+ HH:MM" is the
+   * unsaved part of the current session. The site's "done" counts saved time only.
+   * Returns { saved, total } in minutes, or null when the row can't be found.
+   */
+  function readTodayHours() {
+    const today = new Date();
+    const dayNumber = String(today.getDate());
+    const weekdays = ["fr", "en"].map((l) => today.toLocaleDateString(l, { weekday: "long" }).toLowerCase());
+    for (const num of document.querySelectorAll("span.text-sm.font-semibold")) {
+      if (num.closest(`#${PANEL_ID}`) || num.textContent.trim() !== dayNumber) continue;
+      const weekday = num.nextElementSibling?.textContent.trim().toLowerCase();
+      if (!weekdays.includes(weekday)) continue;
+      const header = num.parentElement?.parentElement;
+      const box = header?.querySelector(":scope > div.ml-auto");
+      let total = 0;
+      let unsaved = 0;
+      for (const span of box ? box.querySelectorAll("span") : []) {
+        const text = span.textContent.trim();
+        const plus = /^\+\s*(\d+:\d{2})$/.exec(text);
+        if (plus) unsaved = parseHM(plus[1]);
+        else if (parseHM(text) != null) total = parseHM(text);
+      }
+      return { saved: Math.max(0, total - unsaved), total };
+    }
+    return null;
+  }
+
+  /**
    * The month shown on /me can be changed by the user. Look for a text node
    * reading exactly like "décembre 2026" / "December 2026" (±12 months).
    * Falls back to the current month.
@@ -222,7 +258,7 @@
 
   /* ---------- computing ---------- */
 
-  function compute(month, done, todo) {
+  function compute(month, done, todo, todayHours) {
     const now = new Date();
     const today = startOfDay(now);
     const year = month.getFullYear();
@@ -241,20 +277,6 @@
       days.push({ d, key, isToday, isPast, on, holiday, overridden: key in overrides });
     }
 
-    const remaining = Math.max(0, todo - done);
-    const upcoming = days.filter((x) => !x.isPast);
-    const planned = upcoming.filter((x) => x.on);
-    const perDay = planned.length ? remaining / planned.length : null;
-
-    // Pace: "done" already includes today's hours, so today counts as an
-    // elapsed day when it is a presence day (otherwise the average would be
-    // inflated during the day).
-    const elapsed = days.filter((x) => x.d <= today && x.on).length;
-    const pace = elapsed ? done / elapsed : null;
-    // Projection: same average over every presence day of the month.
-    const daysAfterToday = planned.filter((x) => !x.isToday).length;
-    const projection = pace != null ? pace * (elapsed + daysAfterToday) : null;
-
     const state =
       year < today.getFullYear() || (year === today.getFullYear() && monthIndex < today.getMonth())
         ? "past"
@@ -262,7 +284,55 @@
           ? "future"
           : "present";
 
-    return { days, remaining, upcoming, planned, perDay, elapsed, pace, projection, state };
+    // Today's hours, only meaningful for the current month.
+    const knownToday = state === "present" && todayHours != null;
+    const todaySaved = knownToday ? Math.min(todayHours.saved, done) : 0;
+    const todayDone = knownToday ? todayHours.total : 0; // saved + session in progress
+    const base = done - todaySaved; // saved before today
+    const leftFromToday = Math.max(0, todo - base); // what was left this morning
+
+    const remaining = Math.max(0, todo - done);
+    const upcoming = days.filter((x) => !x.isPast);
+    const planned = upcoming.filter((x) => x.on);
+    const todayPlanned = planned.some((x) => x.isToday);
+    const futurePlanned = planned.filter((x) => !x.isToday);
+
+    // Today's quota is fixed for the day: what was left this morning split over
+    // the planned days, today included. Hours done today count toward it, and
+    // the next days share whatever is still missing after today.
+    let quotaToday = null;
+    let todayLeft = null;
+    let perDay = null;
+    if (todayPlanned) {
+      quotaToday = leftFromToday / planned.length;
+      todayLeft = Math.max(0, quotaToday - todayDone);
+      const afterToday = Math.max(0, leftFromToday - Math.max(todayDone, quotaToday));
+      perDay = futurePlanned.length ? afterToday / futurePlanned.length : quotaToday;
+    } else if (futurePlanned.length) {
+      perDay = Math.max(0, leftFromToday - todayDone) / futurePlanned.length;
+    }
+
+    // Pace: average over presence days before today (today's hours are known
+    // separately). If today's row wasn't found, "done" includes today's hours,
+    // so today counts as an elapsed day instead.
+    let pace = null;
+    let projection = null;
+    if (state !== "present" || knownToday) {
+      const before = days.filter((x) => x.d < today && x.on).length;
+      pace = before ? base / before : null;
+      if (pace != null) {
+        projection = base + (todayPlanned ? Math.max(todayDone, pace) : todayDone) + pace * futurePlanned.length;
+      }
+    } else {
+      const elapsed = days.filter((x) => x.d <= today && x.on).length;
+      pace = elapsed ? done / elapsed : null;
+      if (pace != null) projection = pace * (elapsed + futurePlanned.length);
+    }
+
+    return {
+      days, remaining, upcoming, planned, perDay, pace, projection, state,
+      todayPlanned, quotaToday, todayLeft, todayDone, knownToday,
+    };
   }
 
   /* ---------- rendering ---------- */
@@ -282,15 +352,16 @@
     return node;
   }
 
-  function stat(label, value, extraClass = "") {
+  function stat(label, value, extraClass = "", sub = null) {
     return el("div", { class: `ia-stat ${extraClass}` },
       el("span", { class: "ia-stat-label" }, label),
       el("span", { class: "ia-stat-value" }, value),
+      sub ? el("span", { class: "ia-stat-sub" }, sub) : null,
     );
   }
 
-  function buildPanel(month, done, todo) {
-    const r = compute(month, done, todo);
+  function buildPanel(month, done, todo, todayHours) {
+    const r = compute(month, done, todo, todayHours);
     const percent = todo ? Math.min(100, (done / todo) * 100) : 100;
 
     let perDayValue = "—";
@@ -320,6 +391,14 @@
         stat(t.done, fmt(done)),
         stat(t.goal, fmt(todo)),
         stat(t.left, fmt(r.remaining)),
+        r.todayPlanned && r.remaining > 0
+          ? stat(
+            t.leftToday,
+            r.todayLeft > 0 ? fmt(r.todayLeft) : "✓",
+            r.todayLeft > 0 ? "" : "ia-good",
+            r.knownToday ? t.todayProgress(fmt(r.todayDone), fmt(r.quotaToday)) : null,
+          )
+          : null,
         stat(t.perDay, perDayValue, perDayClass),
       ),
       el("p", { class: "ia-summary" }, summaryText(r, percent)),
@@ -350,7 +429,11 @@
   function buildDays(r) {
     const list = el("div", { class: "ia-days", role: "list" });
     for (const day of r.upcoming) {
-      const target = day.on && r.perDay != null && r.remaining > 0 ? fmt(r.perDay) : day.on ? "✓" : day.holiday ? t.holiday : t.off;
+      let target;
+      if (!day.on) target = day.holiday ? t.holiday : t.off;
+      else if (r.remaining === 0) target = "✓";
+      else if (day.isToday) target = r.todayLeft > 0 ? fmt(r.todayLeft) : "✓";
+      else target = r.perDay != null ? fmt(r.perDay) : "✓";
       list.append(
         el("button", {
           type: "button",
@@ -473,14 +556,15 @@
     lang = detectLang();
     t = I18N[lang];
     const month = detectMonth();
+    const todayHours = readTodayHours();
     const signature = JSON.stringify([
-      lang, progress.done, progress.todo, dateKey(month), dateKey(new Date()),
+      lang, progress.done, progress.todo, dateKey(month), dateKey(new Date()), todayHours,
       settings, overrides, settingsOpen,
     ]);
     const inPlace = existing && progress.root.nextElementSibling === existing;
     if (inPlace && signature === lastSignature) return;
 
-    const panel = buildPanel(month, progress.done, progress.todo);
+    const panel = buildPanel(month, progress.done, progress.todo, todayHours);
     if (existing) existing.remove();
     progress.root.after(panel);
     lastSignature = signature;

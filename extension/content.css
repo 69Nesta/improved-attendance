@@ -74,7 +74,7 @@
 
 #ia-panel .ia-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
   gap: 0.5rem;
 }
 
@@ -98,6 +98,12 @@
 #ia-panel .ia-stat-value {
   font-size: 1.25rem;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#ia-panel .ia-stat-sub {
+  font-size: 0.7rem;
+  opacity: 0.75;
   font-variant-numeric: tabular-nums;
 }
 

@@ -6,7 +6,8 @@ Not affiliated with or endorsed by 42 Lyon.
 On the **/me** page, a panel shows up under your progress bar:
 
 - **Done / Goal / Left** for the month shown
-- **Per day**: how many hours you need on each planned presence day to reach the goal
+- **Left today**: today's quota minus the hours you've already done today (session in progress included)
+- **Per day**: how many hours you need on each of the next planned presence days to reach the goal
 - **Current pace** (average per presence day so far) and an **end-of-month projection**
 - **Remaining days**: click a day to say whether you're coming, and the per-day target updates right away.
   Weekends and French public holidays are off by default. A dot • marks a day you changed by hand.
