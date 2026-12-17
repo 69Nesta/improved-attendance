@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Improved Attendance – 42 Lyon",
+  "short_name": "Improved Attendance",
+  "version": "0.1.0",
+  "description": "Statistiques d'heures et objectif quotidien sur attendance.42lyon.fr.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://attendance.42lyon.fr/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "improved-attendance@42lyon.students",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}

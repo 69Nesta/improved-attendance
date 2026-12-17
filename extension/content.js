@@ -1,0 +1,443 @@
+/*
+ * Improved Attendance – content script for attendance.42lyon.fr
+ *
+ * Reads the "done / to do" hours that the /me page shows above its progress
+ * bar, then adds a panel under it: hours left, hours needed per day to reach
+ * the monthly goal, current pace, and a list of the remaining days of the
+ * month that you can switch on or off ("I'm coming that day" or not).
+ *
+ * The site is a SvelteKit single-page app, so the page is re-rendered without
+ * reloads: a MutationObserver re-checks the page and redraws the panel when
+ * the numbers or the displayed month change.
+ */
+(() => {
+  "use strict";
+
+  const api = globalThis.browser ?? globalThis.chrome;
+
+  const PANEL_ID = "ia-panel";
+  const DAY_SHORT = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"];
+  const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // Monday first
+  const HEAVY_DAY_MIN = 10 * 60; // above this, the per-day target is shown as a warning
+
+  const DEFAULT_SETTINGS = { weekdays: [1, 2, 3, 4, 5], includeToday: true };
+
+  let settings = { ...DEFAULT_SETTINGS };
+  let overrides = {}; // { "YYYY-MM-DD": true | false } days switched by hand
+  let settingsOpen = false;
+  let lastSignature = "";
+
+  /* ---------- helpers ---------- */
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+  /** "123:45" -> minutes, anything else -> null */
+  function parseHM(text) {
+    const m = /^(\d+):(\d{2})$/.exec((text ?? "").trim());
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+
+  /** minutes -> "7h05" */
+  function fmt(minutes) {
+    const m = Math.max(0, Math.round(minutes));
+    return `${Math.floor(m / 60)}h${pad(m % 60)}`;
+  }
+
+  /** French public holidays of a year, as a Map "YYYY-MM-DD" -> name. */
+  const holidayCache = new Map();
+  function frenchHolidays(year) {
+    if (holidayCache.has(year)) return holidayCache.get(year);
+    // Easter Sunday (anonymous Gregorian algorithm)
+    const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+    const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31) - 1;
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    const easter = new Date(year, month, day);
+    const plus = (n) => new Date(year, easter.getMonth(), easter.getDate() + n);
+    const list = [
+      [new Date(year, 0, 1), "Jour de l'an"],
+      [plus(1), "Lundi de Pâques"],
+      [new Date(year, 4, 1), "Fête du Travail"],
+      [new Date(year, 4, 8), "Victoire 1945"],
+      [plus(39), "Ascension"],
+      [plus(50), "Lundi de Pentecôte"],
+      [new Date(year, 6, 14), "Fête nationale"],
+      [new Date(year, 7, 15), "Assomption"],
+      [new Date(year, 10, 1), "Toussaint"],
+      [new Date(year, 10, 11), "Armistice"],
+      [new Date(year, 11, 25), "Noël"],
+    ];
+    const map = new Map(list.map(([date, name]) => [dateKey(date), name]));
+    holidayCache.set(year, map);
+    return map;
+  }
+
+  /** Whether a day counts as a presence day when not switched by hand. */
+  function isDefaultOn(d) {
+    return settings.weekdays.includes(d.getDay()) && !frenchHolidays(d.getFullYear()).has(dateKey(d));
+  }
+
+  const monthLabel = (d) =>
+    new Intl.DateTimeFormat("fr", { month: "long", year: "numeric" }).format(d);
+
+  /* ---------- reading the page ---------- */
+
+  /**
+   * Each progress block on /me looks like:
+   *   <div>
+   *     <div> … <div class="… rounded-full … tabular-nums"><span>DONE</span><span>/</span><span>TODO</span></div> … </div>
+   *     <div aria-label="user progress"> … </div>
+   *   </div>
+   * Returns the block with the biggest goal (the site does the same to pick its reference).
+   */
+  function readProgress() {
+    let best = null;
+    for (const bar of document.querySelectorAll('[aria-label="user progress"]')) {
+      const root = bar.parentElement;
+      const pill = root?.querySelector("div.rounded-full.tabular-nums");
+      const spans = pill ? pill.querySelectorAll(":scope > span") : [];
+      if (spans.length < 3) continue;
+      const done = parseHM(spans[0].textContent);
+      const todo = parseHM(spans[spans.length - 1].textContent);
+      if (done == null || todo == null) continue;
+      if (!best || todo > best.todo) best = { root, done, todo };
+    }
+    return best;
+  }
+
+  /**
+   * The month shown on /me can be changed by the user. Look for a text node
+   * reading exactly like "décembre 2026" / "December 2026" (±12 months).
+   * Falls back to the current month.
+   */
+  function detectMonth() {
+    const now = new Date();
+    const labels = new Map();
+    for (let off = -12; off <= 12; off++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + off, 1);
+      for (const locale of ["fr", "en"]) {
+        const label = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" })
+          .format(d)
+          .toLowerCase();
+        labels.set(label, d);
+      }
+    }
+    const scope = document.querySelector("main") ?? document.body;
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        node.parentElement?.closest(`#${PANEL_ID}`) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    for (let node; (node = walker.nextNode()); ) {
+      const text = node.textContent.trim().toLowerCase();
+      if (text.length && text.length < 25 && labels.has(text)) return labels.get(text);
+    }
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  }
+
+  /* ---------- computing ---------- */
+
+  function compute(month, done, todo) {
+    const now = new Date();
+    const today = startOfDay(now);
+    const year = month.getFullYear();
+    const monthIndex = month.getMonth();
+    const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+
+    const days = [];
+    for (let i = 1; i <= lastDay; i++) {
+      const d = new Date(year, monthIndex, i);
+      const key = dateKey(d);
+      const isToday = d.getTime() === today.getTime();
+      const isPast = d < today || (isToday && !settings.includeToday);
+      const on = key in overrides ? overrides[key] : isDefaultOn(d);
+      const holiday = frenchHolidays(year).get(key) ?? null;
+      days.push({ d, key, isToday, isPast, on, holiday, overridden: key in overrides });
+    }
+
+    const remaining = Math.max(0, todo - done);
+    const upcoming = days.filter((x) => !x.isPast);
+    const planned = upcoming.filter((x) => x.on);
+    const perDay = planned.length ? remaining / planned.length : null;
+
+    // Pace: "done" already includes today's hours, so today counts as an
+    // elapsed day when it is a presence day (otherwise the average would be
+    // inflated during the day).
+    const elapsed = days.filter((x) => x.d <= today && x.on).length;
+    const pace = elapsed ? done / elapsed : null;
+    // Projection: same average over every presence day of the month.
+    const daysAfterToday = planned.filter((x) => !x.isToday).length;
+    const projection = pace != null ? pace * (elapsed + daysAfterToday) : null;
+
+    const state =
+      year < today.getFullYear() || (year === today.getFullYear() && monthIndex < today.getMonth())
+        ? "past"
+        : year > today.getFullYear() || monthIndex > today.getMonth()
+          ? "future"
+          : "present";
+
+    return { days, remaining, upcoming, planned, perDay, elapsed, pace, projection, state };
+  }
+
+  /* ---------- rendering ---------- */
+
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k === "dataset") Object.assign(node.dataset, v);
+      else node.setAttribute(k, v === true ? "" : v);
+    }
+    for (const child of children.flat()) {
+      if (child == null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function stat(label, value, extraClass = "") {
+    return el("div", { class: `ia-stat ${extraClass}` },
+      el("span", { class: "ia-stat-label" }, label),
+      el("span", { class: "ia-stat-value" }, value),
+    );
+  }
+
+  function buildPanel(month, done, todo) {
+    const r = compute(month, done, todo);
+    const percent = todo ? Math.min(100, (done / todo) * 100) : 100;
+
+    let perDayValue = "—";
+    let perDayClass = "ia-accent";
+    if (r.remaining === 0) {
+      perDayValue = "Atteint";
+      perDayClass = "ia-good";
+    } else if (r.perDay != null) {
+      perDayValue = fmt(r.perDay);
+      if (r.perDay > HEAVY_DAY_MIN) perDayClass = "ia-warn";
+    }
+
+    const panel = el("section", { id: PANEL_ID, "aria-label": "Improved Attendance" },
+      el("header", { class: "ia-head" },
+        el("div", { class: "ia-title" },
+          el("strong", {}, "Objectif"),
+          el("span", { class: "ia-muted" }, ` · ${monthLabel(month)}`),
+        ),
+        el("button", {
+          type: "button",
+          class: "ia-btn",
+          dataset: { action: "toggle-settings" },
+          "aria-expanded": String(settingsOpen),
+        }, settingsOpen ? "Fermer" : "Réglages"),
+      ),
+      el("div", { class: "ia-stats" },
+        stat("Fait", fmt(done)),
+        stat("Objectif", fmt(todo)),
+        stat("Reste", fmt(r.remaining)),
+        stat("Par jour", perDayValue, perDayClass),
+      ),
+      el("p", { class: "ia-summary" }, summaryText(r, percent)),
+      settingsOpen ? buildSettings() : null,
+      r.upcoming.length ? buildDays(r) : null,
+    );
+    return panel;
+  }
+
+  function summaryText(r, percent) {
+    const parts = [`${percent.toFixed(1)} % fait`];
+    if (r.state === "past") {
+      parts.push("mois terminé");
+    } else if (r.remaining > 0) {
+      if (r.planned.length) {
+        parts.push(`${r.planned.length} jour${r.planned.length > 1 ? "s" : ""} de présence prévu${r.planned.length > 1 ? "s" : ""}`);
+      } else {
+        parts.push("aucun jour prévu : coche des jours ci-dessous");
+      }
+    }
+    if (r.pace != null) {
+      parts.push(`rythme actuel ${fmt(r.pace)}/jour`);
+      if (r.state !== "past" && r.remaining > 0) parts.push(`projection fin de mois ${fmt(r.projection)}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function buildDays(r) {
+    const list = el("div", { class: "ia-days", role: "list" });
+    for (const day of r.upcoming) {
+      const target = day.on && r.perDay != null && r.remaining > 0 ? fmt(r.perDay) : day.on ? "✓" : day.holiday ? "férié" : "off";
+      list.append(
+        el("button", {
+          type: "button",
+          role: "listitem",
+          class: ["ia-day", day.on ? "is-on" : "is-off", day.isToday ? "is-today" : "", day.holiday ? "is-holiday" : "", day.overridden ? "is-manual" : ""].join(" "),
+          dataset: { action: "toggle-day", key: day.key, on: String(day.on) },
+          title: `${day.holiday ? `${day.holiday} (férié) — ` : ""}${day.on ? "Je viens" : "Je ne viens pas"} — clic pour changer`,
+          "aria-pressed": String(day.on),
+        },
+          el("span", { class: "ia-day-name" }, day.isToday ? "Auj." : DAY_SHORT[day.d.getDay()]),
+          el("span", { class: "ia-day-num" }, day.d.getDate()),
+          el("span", { class: "ia-day-target" }, target),
+        ),
+      );
+    }
+    return el("div", { class: "ia-days-wrap" },
+      el("div", { class: "ia-days-head" },
+        el("span", { class: "ia-muted" }, "Jours restants · clique sur un jour pour dire si tu viens"),
+        Object.keys(overrides).length
+          ? el("button", { type: "button", class: "ia-link", dataset: { action: "reset-days" } }, "Réinitialiser")
+          : null,
+      ),
+      list,
+    );
+  }
+
+  function buildSettings() {
+    const weekdays = el("div", { class: "ia-weekdays" },
+      WEEK_ORDER.map((wd) =>
+        el("label", { class: "ia-check" },
+          el("input", {
+            type: "checkbox",
+            dataset: { action: "weekday", day: String(wd) },
+            checked: settings.weekdays.includes(wd),
+          }),
+          DAY_SHORT[wd],
+        ),
+      ),
+    );
+    return el("div", { class: "ia-settings" },
+      el("div", { class: "ia-settings-row" },
+        el("span", { class: "ia-muted" }, "Jours où je viens d'habitude"),
+        weekdays,
+      ),
+      el("label", { class: "ia-check" },
+        el("input", { type: "checkbox", dataset: { action: "include-today" }, checked: settings.includeToday }),
+        "Compter aujourd'hui dans les jours restants",
+      ),
+    );
+  }
+
+  /* ---------- events ---------- */
+
+  async function save() {
+    await api.storage.local.set({ settings, overrides });
+  }
+
+  function onPanelEvent(event) {
+    const target = event.target.closest("[data-action]");
+    if (!target || !target.closest(`#${PANEL_ID}`)) return;
+    const { action } = target.dataset;
+
+    if (event.type === "click") {
+      if (action === "toggle-settings") {
+        settingsOpen = !settingsOpen;
+      } else if (action === "toggle-day") {
+        const key = target.dataset.key;
+        const wasOn = target.dataset.on === "true";
+        if (!wasOn === isDefaultOn(new Date(`${key}T12:00:00`))) delete overrides[key];
+        else overrides[key] = !wasOn;
+        save();
+      } else if (action === "reset-days") {
+        overrides = {};
+        save();
+      } else {
+        return;
+      }
+    } else if (event.type === "change") {
+      if (action === "weekday") {
+        const wd = Number(target.dataset.day);
+        settings.weekdays = target.checked
+          ? [...new Set([...settings.weekdays, wd])]
+          : settings.weekdays.filter((x) => x !== wd);
+      } else if (action === "include-today") {
+        settings.includeToday = target.checked;
+      } else {
+        return;
+      }
+      save();
+    }
+    lastSignature = "";
+    update();
+  }
+
+  /* ---------- main loop ---------- */
+
+  function pruneOverrides() {
+    // Forget manual choices for days before the current month.
+    const cutoff = dateKey(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+    let changed = false;
+    for (const key of Object.keys(overrides)) {
+      if (key < cutoff) {
+        delete overrides[key];
+        changed = true;
+      }
+    }
+    if (changed) save();
+  }
+
+  function update() {
+    const progress = readProgress();
+    const existing = document.getElementById(PANEL_ID);
+
+    if (!progress) {
+      existing?.remove();
+      lastSignature = "";
+      return;
+    }
+
+    const month = detectMonth();
+    const signature = JSON.stringify([
+      progress.done, progress.todo, dateKey(month), dateKey(new Date()),
+      settings, overrides, settingsOpen,
+    ]);
+    const inPlace = existing && progress.root.nextElementSibling === existing;
+    if (inPlace && signature === lastSignature) return;
+
+    const panel = buildPanel(month, progress.done, progress.todo);
+    if (existing) existing.remove();
+    progress.root.after(panel);
+    lastSignature = signature;
+  }
+
+  let scheduled = false;
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      update();
+    }, 150);
+  }
+
+  async function init() {
+    const stored = await api.storage.local.get(["settings", "overrides"]);
+    settings = { ...DEFAULT_SETTINGS, ...(stored.settings ?? {}) };
+    overrides = stored.overrides ?? {};
+    pruneOverrides();
+
+    document.addEventListener("click", onPanelEvent);
+    document.addEventListener("change", onPanelEvent);
+
+    // Keep several open tabs in sync.
+    api.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes.settings) settings = { ...DEFAULT_SETTINGS, ...(changes.settings.newValue ?? {}) };
+      if (changes.overrides) overrides = changes.overrides.newValue ?? {};
+      lastSignature = "";
+      schedule();
+    });
+
+    new MutationObserver(schedule).observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    setInterval(schedule, 60_000); // day change at midnight
+    update();
+  }
+
+  init();
+})();
